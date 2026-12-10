@@ -91,6 +91,64 @@ export const DEFAULT_STICKER_TRANSFORM: LogoTransform = {
   scale: 1.0,
 };
 
+export type VinylFinish = 'mat' | 'satijn' | 'glans';
+
+export interface StickerStyle {
+  /** Corner roundness as percentage of shortest sticker side (0 = sharp, 50 = pill/circle) */
+  cornerRadiusPct: number;
+  /** Outer die-cut stroke/border thickness (0 = borderless, 100 = thick die-cut vinyl border) */
+  borderWidthPct: number;
+  /** Hex color for the vinyl stroke/border */
+  borderColor: string;
+  /** Physical vinyl laminate finish affecting 3D studio clearcoat & specular rolloff */
+  finish: VinylFinish;
+}
+
+export const DEFAULT_STICKER_STYLE: StickerStyle = {
+  cornerRadiusPct: 16,
+  borderWidthPct: 14,
+  borderColor: '#f2f4f8',
+  finish: 'glans',
+};
+
+export interface VinylStrokePreset {
+  id: string;
+  label: string;
+  hex: string;
+}
+
+export const VINYL_STROKE_PRESETS: VinylStrokePreset[] = [
+  { id: 'wit', label: 'Wit', hex: '#f2f4f8' },
+  { id: 'zwart', label: 'Zwart', hex: '#10131a' },
+  { id: 'oranje', label: 'Oranje', hex: '#f97316' },
+  { id: 'zilver', label: 'Zilver', hex: '#b8c0cc' },
+];
+
+export interface VinylPbrSpec {
+  roughness: number;
+  clearcoat: number;
+  clearcoatRoughness: number;
+  envMapIntensity: number;
+  specularIntensity: number;
+  bumpScale: number;
+  sheen: number;
+}
+
+export interface VinylStickerLayout {
+  pad: number;
+  drawX: number;
+  drawY: number;
+  drawW: number;
+  drawH: number;
+  outerRadius: number;
+  strokePx: number;
+  innerX: number;
+  innerY: number;
+  innerW: number;
+  innerH: number;
+  innerRadius: number;
+}
+
 export interface AcColorPreset {
   id: string;
   label: string;
@@ -580,6 +638,96 @@ export function computeFrontPanelDecalPlacement(
     rotY,
     width,
     height,
+  };
+}
+
+/**
+ * Computes physically grounded PBR material parameters for cast/laminated 3M-style vinyl stickers
+ * so they react organically to the studio lights on both dark Matte Black and light White AC shells.
+ */
+export function computeVinylStickerPbr(
+  finish: VinylFinish,
+  isLightShell: boolean,
+): VinylPbrSpec {
+  if (finish === 'mat') {
+    return {
+      roughness: 0.62,
+      clearcoat: 0.08,
+      clearcoatRoughness: 0.58,
+      envMapIntensity: isLightShell ? 0.14 : 0.22,
+      specularIntensity: 0.36,
+      bumpScale: 0.0032,
+      sheen: 0.0,
+    };
+  }
+  if (finish === 'glans') {
+    return {
+      roughness: 0.14,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.04,
+      envMapIntensity: isLightShell ? 0.44 : 0.72,
+      specularIntensity: 0.96,
+      bumpScale: 0.0048,
+      sheen: 0.0,
+    };
+  }
+  // Default 'satijn': authentic high-end satin cast architectural vinyl
+  return {
+    roughness: 0.34,
+    clearcoat: 0.58,
+    clearcoatRoughness: 0.16,
+    envMapIntensity: isLightShell ? 0.28 : 0.44,
+    specularIntensity: 0.72,
+    bumpScale: 0.0042,
+    sheen: 0.0,
+  };
+}
+
+/**
+ * Computes exact pixel geometry (tight margin for 0.12mm vinyl contact micro-shadow,
+ * outer rounded corner radius, die-cut border width, and inset graphic clip rect).
+ */
+export function computeVinylStickerGeometryLayout(
+  canvasW: number,
+  canvasH: number,
+  style: StickerStyle,
+): VinylStickerLayout {
+  const safeW = Math.max(64, Math.round(canvasW));
+  const safeH = Math.max(64, Math.round(canvasH));
+  const minSide = Math.min(safeW, safeH);
+
+  // Tight transparent margin for razor-close 0.12mm vinyl contact micro-shadow (no floating halo)
+  const pad = Math.max(10, Math.round(minSide * 0.022));
+  const drawW = Math.max(16, safeW - pad * 2);
+  const drawH = Math.max(16, safeH - pad * 2);
+  const drawMin = Math.min(drawW, drawH);
+
+  const radiusFrac = clamp(style.cornerRadiusPct, 0, 50) / 100;
+  const outerRadius = Math.round(drawMin * radiusFrac);
+
+  const borderFrac = clamp(style.borderWidthPct, 0, 100) / 100;
+  // Max die-cut vinyl border up to 11% of shortest side so artwork always remains prominent
+  const strokePx = borderFrac <= 0.001 ? 0 : Math.max(2, Math.round(drawMin * 0.11 * borderFrac));
+
+  const innerX = pad + strokePx;
+  const innerY = pad + strokePx;
+  const innerW = Math.max(8, drawW - strokePx * 2);
+  const innerH = Math.max(8, drawH - strokePx * 2);
+  const innerRadius = Math.max(0, outerRadius - strokePx);
+
+  return {
+    pad,
+    drawX: pad,
+    drawY: pad,
+    drawW,
+    drawH,
+    outerRadius,
+    strokePx,
+    innerX,
+    innerY,
+    innerW,
+    innerH,
+    innerRadius,
   };
 }
 

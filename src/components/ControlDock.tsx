@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { Dispatch, SetStateAction, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
@@ -18,10 +18,15 @@ import {
   AirflowMode,
   CameraPreset,
   DEFAULT_LOGO_TRANSFORM,
+  DEFAULT_STICKER_STYLE,
   DEFAULT_STICKER_TRANSFORM,
   LogoTransform,
+  StickerStyle,
+  VINYL_STROKE_PRESETS,
+  VinylFinish,
   WindIntensity,
 } from '../simulation/acKinematics';
+import { StickerMode } from '../utils/stickerPersistence';
 
 export interface ControlDockProps {
   isOpen: boolean;
@@ -30,8 +35,10 @@ export interface ControlDockProps {
   airflowMode: AirflowMode;
   cameraPreset: CameraPreset;
   dockCollapsed: boolean;
+  stickerMode: StickerMode;
   stickerName: string | null;
   stickerTransform: LogoTransform;
+  stickerStyle: StickerStyle;
   logoName: string | null;
   logoTransform: LogoTransform;
   acColor: string;
@@ -41,9 +48,11 @@ export interface ControlDockProps {
   onAirflowModeChange: (mode: AirflowMode) => void;
   onCameraPresetChange: (preset: CameraPreset) => void;
   onStickerFileSelect: (file: File | null) => void;
-  onStickerTransformChange: (transform: LogoTransform) => void;
+  onRestoreDefaultSticker: () => void;
+  onStickerTransformChange: Dispatch<SetStateAction<LogoTransform>>;
+  onStickerStyleChange: Dispatch<SetStateAction<StickerStyle>>;
   onLogoFileSelect: (file: File | null) => void;
-  onLogoTransformChange: (transform: LogoTransform) => void;
+  onLogoTransformChange: Dispatch<SetStateAction<LogoTransform>>;
   onAcColorChange: (hex: string) => void;
   onToggleDockCollapsed: () => void;
 }
@@ -69,6 +78,12 @@ const CAMERA_OPTIONS: { value: CameraPreset; label: string }[] = [
   { value: 'closeup', label: 'Klep' },
 ];
 
+const VINYL_FINISH_OPTIONS: { value: VinylFinish; label: string }[] = [
+  { value: 'mat', label: 'Mat' },
+  { value: 'satijn', label: 'Satijn' },
+  { value: 'glans', label: 'Glans' },
+];
+
 export function ControlDock({
   isOpen,
   openPercent,
@@ -76,8 +91,10 @@ export function ControlDock({
   airflowMode,
   cameraPreset,
   dockCollapsed,
+  stickerMode,
   stickerName,
   stickerTransform,
+  stickerStyle,
   logoName,
   logoTransform,
   acColor,
@@ -87,7 +104,9 @@ export function ControlDock({
   onAirflowModeChange,
   onCameraPresetChange,
   onStickerFileSelect,
+  onRestoreDefaultSticker,
   onStickerTransformChange,
+  onStickerStyleChange,
   onLogoFileSelect,
   onLogoTransformChange,
   onAcColorChange,
@@ -96,7 +115,7 @@ export function ControlDock({
   const stickerInputRef = useRef<HTMLInputElement | null>(null);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
   const [activePopover, setActivePopover] = useState<'none' | 'position' | 'color'>('none');
-  const [positionTab, setPositionTab] = useState<'logo' | 'sticker'>('logo');
+  const [positionTab, setPositionTab] = useState<'logo' | 'sticker'>('sticker');
   const positionPanelOpen = activePopover === 'position';
   const colorPanelOpen = activePopover === 'color';
 
@@ -104,6 +123,8 @@ export function ControlDock({
     const file = e.target.files?.[0] ?? null;
     if (file) {
       onStickerFileSelect(file);
+      setPositionTab('sticker');
+      setActivePopover('position');
     }
     e.target.value = '';
   };
@@ -126,14 +147,34 @@ export function ControlDock({
     stickerTransform.yPct === DEFAULT_STICKER_TRANSFORM.yPct &&
     stickerTransform.scale === DEFAULT_STICKER_TRANSFORM.scale;
 
+  const isDefaultStickerStyle =
+    stickerStyle.cornerRadiusPct === DEFAULT_STICKER_STYLE.cornerRadiusPct &&
+    stickerStyle.borderWidthPct === DEFAULT_STICKER_STYLE.borderWidthPct &&
+    stickerStyle.borderColor.toLowerCase() === DEFAULT_STICKER_STYLE.borderColor.toLowerCase() &&
+    stickerStyle.finish === DEFAULT_STICKER_STYLE.finish;
+
   const activeTransform = positionTab === 'logo' ? logoTransform : stickerTransform;
-  const activeIsDefault = positionTab === 'logo' ? isDefaultLogoPos : isDefaultStickerPos;
+  const activeIsDefault =
+    positionTab === 'logo' ? isDefaultLogoPos : isDefaultStickerPos && isDefaultStickerStyle;
   const setActiveTransform =
     positionTab === 'logo' ? onLogoTransformChange : onStickerTransformChange;
-  const resetActiveTransform = () =>
-    setActiveTransform(
-      positionTab === 'logo' ? { ...DEFAULT_LOGO_TRANSFORM } : { ...DEFAULT_STICKER_TRANSFORM },
-    );
+
+  const resetActiveSection = () => {
+    if (positionTab === 'logo') {
+      onLogoTransformChange({ ...DEFAULT_LOGO_TRANSFORM });
+    } else {
+      onStickerTransformChange({ ...DEFAULT_STICKER_TRANSFORM });
+      onStickerStyleChange({ ...DEFAULT_STICKER_STYLE });
+    }
+  };
+
+  const handleStrokeColorSelect = (hex: string) => {
+    onStickerStyleChange((prev) => ({
+      ...prev,
+      borderColor: hex,
+      borderWidthPct: prev.borderWidthPct === 0 ? 14 : prev.borderWidthPct,
+    }));
+  };
 
   return (
     <div
@@ -207,18 +248,18 @@ export function ControlDock({
         </div>
       )}
 
-      {/* Collapsible Logo & Sticker Position Popover (solid surface, zero backdrop-filter over WebGL) */}
+      {/* Collapsible Logo & Vinyl Sticker Studio Popover (solid surface, zero backdrop-filter over WebGL) */}
       {!dockCollapsed && positionPanelOpen && (
         <div
           id="ac-logo-position-popover"
           role="dialog"
-          aria-label="Logo en sticker positie aanpassen"
-          className="pointer-events-auto mb-2 w-[min(370px,92vw)] rounded-2xl border border-white/12 bg-[#12161F]/98 p-3.5 shadow-[0_18px_48px_rgba(0,0,0,0.58)]"
+          aria-label="Logo en sticker aanpassen"
+          className="pointer-events-auto mb-2 w-[min(410px,94vw)] rounded-2xl border border-white/12 bg-[#12161F]/98 p-3.5 shadow-[0_18px_48px_rgba(0,0,0,0.58)]"
         >
           <div className="mb-2.5 flex items-center justify-between gap-2">
             <div
               role="tablist"
-              aria-label="Kies onderdeel om te verplaatsen"
+              aria-label="Kies onderdeel om aan te passen"
               className="flex items-center gap-0.5 rounded-lg bg-[#1A1F2B] p-0.5"
             >
               <button
@@ -232,7 +273,7 @@ export function ControlDock({
                     : 'text-[#9AA3B5] hover:text-white'
                 }`}
               >
-                Logo positie
+                Logo
               </button>
               <button
                 type="button"
@@ -245,14 +286,14 @@ export function ControlDock({
                     : 'text-[#9AA3B5] hover:text-white'
                 }`}
               >
-                Sticker positie
+                Sticker (Vinyl)
               </button>
             </div>
             <div className="flex items-center gap-1.5">
               {!activeIsDefault && (
                 <button
                   type="button"
-                  onClick={resetActiveTransform}
+                  onClick={resetActiveSection}
                   className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-[#1A1F2B] px-2 py-1 text-[11px] font-medium text-[#D5DCE8] hover:bg-[#252C3C]"
                 >
                   <RotateCcw className="h-3 w-3" aria-hidden="true" />
@@ -270,23 +311,41 @@ export function ControlDock({
             </div>
           </div>
 
-          {positionTab === 'sticker' && !stickerName && (
+          {positionTab === 'sticker' && (
             <div className="mb-2.5 flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#1A1F2B] px-2.5 py-1.5 text-[11px] text-[#9AA3B5]">
-              <span>Nog geen sticker gekozen</span>
-              <button
-                type="button"
-                onClick={() => stickerInputRef.current?.click()}
-                className="font-semibold text-[#FB923C] hover:text-[#FDBA74]"
-              >
-                Bestand kiezen
-              </button>
+              <span className="truncate">
+                {stickerMode === 'custom' && stickerName
+                  ? `Opgeslagen: ${stickerName}`
+                  : stickerMode === 'hidden'
+                    ? 'Sticker verborgen'
+                    : 'Standaard vinyl sticker actief'}
+              </span>
+              <div className="flex shrink-0 items-center gap-2">
+                {stickerMode === 'hidden' && (
+                  <button
+                    type="button"
+                    onClick={onRestoreDefaultSticker}
+                    className="font-semibold text-[#D5DCE8] hover:text-white"
+                  >
+                    Toon standaard
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => stickerInputRef.current?.click()}
+                  className="font-semibold text-[#FB923C] hover:text-[#FDBA74]"
+                >
+                  {stickerMode === 'custom' ? 'Wijzigen' : 'Eigen sticker'}
+                </button>
+              </div>
             </div>
           )}
 
-          <div className="space-y-2.5">
+          {/* Position & Size Grid */}
+          <div className="grid grid-cols-2 gap-x-3 gap-y-2.5">
             <div className="flex flex-col gap-1">
               <div className="flex items-center justify-between text-[11px] font-medium text-[#9AA3B5]">
-                <label htmlFor="ac-logo-x-slider">Horizontaal (links ↔ rechts)</label>
+                <label htmlFor="ac-logo-x-slider">Horizontaal</label>
                 <span className="font-mono-tabular text-[#F1F4F9]">
                   {Math.round(activeTransform.xPct)}%
                 </span>
@@ -298,9 +357,10 @@ export function ControlDock({
                 max={100}
                 step={1}
                 value={activeTransform.xPct}
-                onChange={(e) =>
-                  setActiveTransform({ ...activeTransform, xPct: Number(e.target.value) })
-                }
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  setActiveTransform((prev) => ({ ...prev, xPct: val }));
+                }}
                 className="ac-slider w-full"
                 aria-label={
                   positionTab === 'logo'
@@ -312,7 +372,7 @@ export function ControlDock({
 
             <div className="flex flex-col gap-1">
               <div className="flex items-center justify-between text-[11px] font-medium text-[#9AA3B5]">
-                <label htmlFor="ac-logo-y-slider">Verticaal (onder ↔ boven)</label>
+                <label htmlFor="ac-logo-y-slider">Verticaal</label>
                 <span className="font-mono-tabular text-[#F1F4F9]">
                   {Math.round(activeTransform.yPct)}%
                 </span>
@@ -324,9 +384,10 @@ export function ControlDock({
                 max={100}
                 step={1}
                 value={activeTransform.yPct}
-                onChange={(e) =>
-                  setActiveTransform({ ...activeTransform, yPct: Number(e.target.value) })
-                }
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  setActiveTransform((prev) => ({ ...prev, yPct: val }));
+                }}
                 className="ac-slider w-full"
                 aria-label={
                   positionTab === 'logo'
@@ -336,7 +397,9 @@ export function ControlDock({
               />
             </div>
 
-            <div className="flex flex-col gap-1">
+            <div
+              className={`flex flex-col gap-1 ${positionTab === 'logo' ? 'col-span-2' : ''}`}
+            >
               <div className="flex items-center justify-between text-[11px] font-medium text-[#9AA3B5]">
                 <label htmlFor="ac-logo-scale-slider">Grootte</label>
                 <span className="font-mono-tabular text-[#F1F4F9]">
@@ -350,14 +413,146 @@ export function ControlDock({
                 max={250}
                 step={5}
                 value={Math.round(activeTransform.scale * 100)}
-                onChange={(e) =>
-                  setActiveTransform({ ...activeTransform, scale: Number(e.target.value) / 100 })
-                }
+                onChange={(e) => {
+                  const val = Number(e.target.value) / 100;
+                  setActiveTransform((prev) => ({ ...prev, scale: val }));
+                }}
                 className="ac-slider w-full"
                 aria-label={positionTab === 'logo' ? 'Logo grootte' : 'Sticker grootte'}
               />
             </div>
+
+            {positionTab === 'sticker' && (
+              <div className="flex flex-col gap-1">
+                <div className="flex items-center justify-between text-[11px] font-medium text-[#9AA3B5]">
+                  <label htmlFor="ac-sticker-radius-slider">Ronde hoeken</label>
+                  <span className="font-mono-tabular text-[#F1F4F9]">
+                    {Math.round(stickerStyle.cornerRadiusPct)}%
+                  </span>
+                </div>
+                <input
+                  id="ac-sticker-radius-slider"
+                  type="range"
+                  min={0}
+                  max={50}
+                  step={1}
+                  value={Math.round(stickerStyle.cornerRadiusPct)}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    onStickerStyleChange((prev) => ({
+                      ...prev,
+                      cornerRadiusPct: val,
+                    }));
+                  }}
+                  className="ac-slider w-full"
+                  aria-label="Sticker ronde hoeken"
+                />
+              </div>
+            )}
           </div>
+
+          {/* Vinyl Border / Stroke & Laminate Finish Controls */}
+          {positionTab === 'sticker' && (
+            <div className="mt-3 space-y-2.5 border-t border-white/10 pt-2.5">
+              {/* Die-cut Border / Stroke Thickness + Color */}
+              <div className="flex flex-col gap-1.5">
+                <div className="flex items-center justify-between text-[11px] font-medium text-[#9AA3B5]">
+                  <label htmlFor="ac-sticker-border-slider">Rand (stroke)</label>
+                  <span className="font-mono-tabular text-[#F1F4F9]">
+                    {stickerStyle.borderWidthPct <= 0
+                      ? 'Uit'
+                      : `${Math.round(stickerStyle.borderWidthPct)}%`}
+                  </span>
+                </div>
+                <input
+                  id="ac-sticker-border-slider"
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={2}
+                  value={Math.round(stickerStyle.borderWidthPct)}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    onStickerStyleChange((prev) => ({
+                      ...prev,
+                      borderWidthPct: val,
+                    }));
+                  }}
+                  className="ac-slider w-full"
+                  aria-label="Sticker randdikte"
+                />
+
+                <div className="mt-0.5 flex items-center gap-1.5">
+                  {VINYL_STROKE_PRESETS.map((preset) => {
+                    const active =
+                      stickerStyle.borderWidthPct > 0 &&
+                      stickerStyle.borderColor.toLowerCase() === preset.hex.toLowerCase();
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => handleStrokeColorSelect(preset.hex)}
+                        aria-pressed={active}
+                        aria-label={`Randkleur ${preset.label}`}
+                        className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors ${
+                          active
+                            ? 'border-[#F97316] bg-[#F97316]/16 text-[#FDBA74]'
+                            : 'border-white/10 bg-[#1A1F2B] text-[#DCE2EE] hover:bg-[#232A39]'
+                        }`}
+                      >
+                        <span
+                          className="h-3 w-3 shrink-0 rounded-full border border-white/25"
+                          style={{ backgroundColor: preset.hex }}
+                          aria-hidden="true"
+                        />
+                        <span>{preset.label}</span>
+                      </button>
+                    );
+                  })}
+                  <input
+                    id="ac-sticker-stroke-color-input"
+                    type="color"
+                    value={stickerStyle.borderColor}
+                    onChange={(e) => handleStrokeColorSelect(e.target.value)}
+                    aria-label="Eigen randkleur kiezen"
+                    title="Eigen randkleur kiezen"
+                    className="h-7 w-9 shrink-0 cursor-pointer rounded-lg border border-white/15 bg-[#1A1F2B] p-0.5"
+                  />
+                </div>
+              </div>
+
+              {/* Vinyl Laminate Surface Finish */}
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-[#9AA3B5]">Vinyl laag</span>
+                <div
+                  role="group"
+                  aria-label="Vinyl afwerking"
+                  className="flex items-center gap-0.5 rounded-lg bg-[#1A1F2B] p-0.5"
+                >
+                  {VINYL_FINISH_OPTIONS.map((opt) => {
+                    const active = stickerStyle.finish === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() =>
+                          onStickerStyleChange((prev) => ({ ...prev, finish: opt.value }))
+                        }
+                        aria-pressed={active}
+                        className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                          active
+                            ? 'bg-[#EA580C] text-white shadow-xs'
+                            : 'text-[#B2BACB] hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -588,15 +783,14 @@ export function ControlDock({
             <button
               type="button"
               onClick={() => {
-                setPositionTab('logo');
                 setActivePopover((prev) => (prev === 'position' ? 'none' : 'position'));
               }}
               aria-expanded={positionPanelOpen}
               aria-controls="ac-logo-position-popover"
               aria-label="Logo en sticker positie aanpassen"
-              title="Logo & sticker positie aanpassen"
+              title="Logo & vinyl sticker aanpassen"
               className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#F97316] shrink-0 ${
-                positionPanelOpen || !isDefaultLogoPos || !isDefaultStickerPos
+                positionPanelOpen || !isDefaultLogoPos || !isDefaultStickerPos || !isDefaultStickerStyle
                   ? 'border-[#F97316]/55 bg-[#F97316]/16 text-[#FDBA74]'
                   : 'border-white/12 bg-[#1A1F2B] text-[#A8B1C4] hover:bg-[#242B3B] hover:text-white'
               }`}
@@ -616,7 +810,7 @@ export function ControlDock({
             )}
           </div>
 
-          {/* 7. Custom Rounded-Corner Sticker File Upload (above Daikin logo) */}
+          {/* 7. Custom Glossy Vinyl Sticker File Upload (persisted automatically as default) */}
           <div className="flex items-center gap-1 shrink-0">
             <input
               ref={stickerInputRef}
@@ -631,23 +825,27 @@ export function ControlDock({
               type="button"
               onClick={() => stickerInputRef.current?.click()}
               className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#F97316] whitespace-nowrap shrink-0 ${
-                stickerName
+                stickerMode !== 'hidden'
                   ? 'border-[#F97316]/50 bg-[#F97316]/16 text-[#FDBA74] hover:bg-[#F97316]/24'
                   : 'border-white/12 bg-[#1A1F2B] text-[#DCE2EE] hover:bg-[#242B3B]'
               }`}
-              title={stickerName ? `Huidige sticker: ${stickerName}` : 'Kies afbeelding voor sticker boven Daikin-logo'}
+              title={
+                stickerMode === 'custom' && stickerName
+                  ? `Opgeslagen sticker: ${stickerName} (klik om te wijzigen)`
+                  : 'Eigen sticker kiezen (wordt automatisch als standaard opgeslagen)'
+              }
             >
               <ImagePlus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span className="max-w-[78px] truncate">
-                {stickerName ? stickerName : 'Sticker'}
+                {stickerMode === 'custom' && stickerName ? stickerName : 'Sticker'}
               </span>
             </button>
-            {stickerName && (
+            {stickerMode !== 'hidden' && (
               <button
                 type="button"
                 onClick={() => onStickerFileSelect(null)}
                 aria-label="Verwijder sticker"
-                title="Verwijder sticker"
+                title="Sticker verbergen"
                 className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-white/12 bg-[#1A1F2B] text-[#A8B1C4] transition-colors hover:bg-[#242B3B] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#F97316] shrink-0"
               >
                 <X className="h-3.5 w-3.5" aria-hidden="true" />

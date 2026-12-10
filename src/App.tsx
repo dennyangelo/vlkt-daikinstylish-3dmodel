@@ -1,18 +1,25 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ControlDock } from './components/ControlDock';
 import { AcViewport } from './scene/AcViewport';
+import { encodeImageFileToDataUrl } from './scene/stickerTexture';
 import {
   AC_COLOR_PRESETS,
   AirflowMode,
   CameraPreset,
   CinematicShotId,
-  DEFAULT_LOGO_TRANSFORM,
-  DEFAULT_STICKER_TRANSFORM,
   LogoTransform,
+  StickerStyle,
   WindIntensity,
 } from './simulation/acKinematics';
+import {
+  loadPersistedCustomization,
+  savePersistedCustomization,
+  StickerMode,
+} from './utils/stickerPersistence';
 
 export default function App() {
+  const [initialCustom] = useState(() => loadPersistedCustomization());
+
   const [targetOpenPercent, setTargetOpenPercent] = useState<number>(100);
   const [liveOpenPercent, setLiveOpenPercent] = useState<number>(12);
   const [intensity, setIntensity] = useState<WindIntensity>('normaal');
@@ -21,17 +28,55 @@ export default function App() {
   const [cinemaShot, setCinemaShot] = useState<CinematicShotId | null>('hero-left');
   const [cameraPresetSeq, setCameraPresetSeq] = useState<number>(0);
   const [dockCollapsed, setDockCollapsed] = useState<boolean>(false);
-  const [stickerFile, setStickerFile] = useState<File | null>(null);
-  const [stickerStatus, setStickerStatus] = useState<'none' | 'loaded' | 'error'>('none');
-  const [stickerTransform, setStickerTransform] = useState<LogoTransform>({
-    ...DEFAULT_STICKER_TRANSFORM,
-  });
-  const [logoFile, setLogoFile] = useState<File | null>(null);
-  const [logoStatus, setLogoStatus] = useState<'default' | 'loaded' | 'error'>('default');
-  const [logoTransform, setLogoTransform] = useState<LogoTransform>({ ...DEFAULT_LOGO_TRANSFORM });
-  const [acColor, setAcColor] = useState<string>(AC_COLOR_PRESETS[0].hex);
+
+  // Sticker & Logo customization — starts with glossy default vinyl sticker (or user's saved own sticker!)
+  const [stickerMode, setStickerMode] = useState<StickerMode>(initialCustom.stickerMode);
+  const [stickerDataUrl, setStickerDataUrl] = useState<string | null>(
+    initialCustom.customStickerDataUrl,
+  );
+  const [stickerName, setStickerName] = useState<string | null>(initialCustom.customStickerName);
+  const [stickerStatus, setStickerStatus] = useState<'none' | 'loaded' | 'error'>(
+    initialCustom.stickerMode === 'hidden' ? 'none' : 'loaded',
+  );
+  const [stickerTransform, setStickerTransform] = useState<LogoTransform>(
+    initialCustom.stickerTransform,
+  );
+  const [stickerStyle, setStickerStyle] = useState<StickerStyle>(initialCustom.stickerStyle);
+
+  const [logoDataUrl, setLogoDataUrl] = useState<string | null>(initialCustom.customLogoDataUrl);
+  const [logoName, setLogoName] = useState<string | null>(initialCustom.customLogoName);
+  const [logoStatus, setLogoStatus] = useState<'default' | 'loaded' | 'error'>(
+    initialCustom.customLogoDataUrl ? 'loaded' : 'default',
+  );
+  const [logoTransform, setLogoTransform] = useState<LogoTransform>(initialCustom.logoTransform);
+  const [acColor, setAcColor] = useState<string>(initialCustom.acColor);
 
   const isOpen = targetOpenPercent > 5;
+
+  // Automatically persist the user's own sticker, logo, vinyl style, placement & AC color as their permanent default
+  useEffect(() => {
+    savePersistedCustomization({
+      stickerMode,
+      customStickerDataUrl: stickerDataUrl,
+      customStickerName: stickerName,
+      stickerTransform,
+      stickerStyle,
+      customLogoDataUrl: logoDataUrl,
+      customLogoName: logoName,
+      logoTransform,
+      acColor,
+    });
+  }, [
+    stickerMode,
+    stickerDataUrl,
+    stickerName,
+    stickerTransform,
+    stickerStyle,
+    logoDataUrl,
+    logoName,
+    logoTransform,
+    acColor,
+  ]);
 
   const handleToggleOpen = useCallback(() => {
     setTargetOpenPercent((prev) => (prev > 5 ? 0 : 100));
@@ -51,17 +96,48 @@ export default function App() {
   }, []);
 
   const handleStickerFileSelect = useCallback((file: File | null) => {
-    setStickerFile(file);
     if (!file) {
+      setStickerMode('hidden');
       setStickerStatus('none');
+      return;
     }
+
+    encodeImageFileToDataUrl(file)
+      .then((dataUrl) => {
+        setStickerDataUrl(dataUrl);
+        setStickerName(file.name);
+        setStickerMode('custom');
+        setStickerStatus('loaded');
+      })
+      .catch(() => {
+        setStickerStatus('error');
+      });
+  }, []);
+
+  const handleRestoreDefaultSticker = useCallback(() => {
+    setStickerDataUrl(null);
+    setStickerName(null);
+    setStickerMode('default');
+    setStickerStatus('loaded');
   }, []);
 
   const handleLogoFileSelect = useCallback((file: File | null) => {
-    setLogoFile(file);
     if (!file) {
+      setLogoDataUrl(null);
+      setLogoName(null);
       setLogoStatus('default');
+      return;
     }
+
+    encodeImageFileToDataUrl(file)
+      .then((dataUrl) => {
+        setLogoDataUrl(dataUrl);
+        setLogoName(file.name);
+        setLogoStatus('loaded');
+      })
+      .catch(() => {
+        setLogoStatus('error');
+      });
   }, []);
 
   // Keyboard shortcuts: Space = open/close flap, H = toggle Clean shot UI, C = Cinema, 0 = Idle, 1-4 = camera views
@@ -122,7 +198,12 @@ export default function App() {
       data-airflow-mode={airflowMode}
       data-camera-preset={cameraPreset}
       data-cinema-shot={cinemaShot ?? 'none'}
+      data-sticker-mode={stickerMode}
       data-sticker-status={stickerStatus}
+      data-sticker-finish={stickerStyle.finish}
+      data-sticker-radius={Math.round(stickerStyle.cornerRadiusPct)}
+      data-sticker-border={Math.round(stickerStyle.borderWidthPct)}
+      data-sticker-border-color={stickerStyle.borderColor}
       data-logo-status={logoStatus}
       data-logo-x={Math.round(logoTransform.xPct)}
       data-logo-y={Math.round(logoTransform.yPct)}
@@ -134,9 +215,11 @@ export default function App() {
         controlTarget={controlTarget}
         cameraPreset={cameraPreset}
         cameraPresetSeq={cameraPresetSeq}
-        stickerFile={stickerFile}
+        stickerMode={stickerMode}
+        stickerDataUrl={stickerDataUrl}
         stickerTransform={stickerTransform}
-        logoFile={logoFile}
+        stickerStyle={stickerStyle}
+        logoDataUrl={logoDataUrl}
         logoTransform={logoTransform}
         acColor={acColor}
         onLiveOpenChange={setLiveOpenPercent}
@@ -176,9 +259,11 @@ export default function App() {
         airflowMode={airflowMode}
         cameraPreset={cameraPreset}
         dockCollapsed={dockCollapsed}
-        stickerName={stickerFile?.name ?? null}
+        stickerMode={stickerMode}
+        stickerName={stickerName}
         stickerTransform={stickerTransform}
-        logoName={logoFile?.name ?? null}
+        stickerStyle={stickerStyle}
+        logoName={logoName}
         logoTransform={logoTransform}
         acColor={acColor}
         onToggleOpen={handleToggleOpen}
@@ -187,7 +272,9 @@ export default function App() {
         onAirflowModeChange={setAirflowMode}
         onCameraPresetChange={handleCameraPresetChange}
         onStickerFileSelect={handleStickerFileSelect}
+        onRestoreDefaultSticker={handleRestoreDefaultSticker}
         onStickerTransformChange={setStickerTransform}
+        onStickerStyleChange={setStickerStyle}
         onLogoFileSelect={handleLogoFileSelect}
         onLogoTransformChange={setLogoTransform}
         onAcColorChange={setAcColor}

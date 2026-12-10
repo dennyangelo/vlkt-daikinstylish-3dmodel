@@ -3,19 +3,24 @@ import {
   AC_DIMS,
   computeAcFinishPalette,
   computeFrontPanelDecalPlacement,
+  computeVinylStickerPbr,
   DEFAULT_LOGO_TRANSFORM,
+  DEFAULT_STICKER_STYLE,
   DEFAULT_STICKER_TRANSFORM,
   LogoTransform,
   PanelPose,
   StickerBounds,
+  StickerStyle,
 } from '../simulation/acKinematics';
+import { VinylStickerTextureSet } from './stickerTexture';
 import { ProceduralTextureSet } from './textures';
 
 export interface AcModelHandle {
   root: THREE.Group;
   applyPose: (pose: PanelPose, fanAngleRad: number) => void;
-  setSticker: (texture: THREE.Texture | null, bounds?: StickerBounds) => void;
+  setSticker: (maps: VinylStickerTextureSet | null) => void;
   setStickerTransform: (transform: LogoTransform) => void;
+  setStickerStyle: (style: StickerStyle) => void;
   setLogo: (texture: THREE.Texture | null, bounds?: StickerBounds) => void;
   setLogoTransform: (transform: LogoTransform) => void;
   setFinishColor: (hexColor: string) => void;
@@ -439,17 +444,25 @@ export function buildDaikinAcModel(textures: ProceduralTextureSet): AcModelHandl
     }),
   );
 
-  // 11. User-uploaded rounded-corner satin vinyl sticker material (crisp, non-glare above Daikin logo)
+  // 11. User-uploaded high-craft cast vinyl sticker material (real 3D clearcoat, edge bump & roughness map)
+  const initialStickerPbr = computeVinylStickerPbr(
+    DEFAULT_STICKER_STYLE.finish,
+    initialPalette.isLight,
+  );
   const stickerMat = trackMat(
     new THREE.MeshPhysicalMaterial({
       color: 0xffffff,
       transparent: true,
-      roughness: 0.62,
       metalness: 0.0,
-      clearcoat: 0.05,
-      clearcoatRoughness: 0.52,
-      specularIntensity: 0.24,
-      envMapIntensity: 0.16,
+      roughness: initialStickerPbr.roughness,
+      clearcoat: initialStickerPbr.clearcoat,
+      clearcoatRoughness: initialStickerPbr.clearcoatRoughness,
+      specularIntensity: initialStickerPbr.specularIntensity,
+      envMapIntensity: initialStickerPbr.envMapIntensity,
+      bumpScale: initialStickerPbr.bumpScale,
+      sheen: initialStickerPbr.sheen,
+      sheenRoughness: 0.45,
+      sheenColor: new THREE.Color(initialPalette.isLight ? '#ffffff' : '#dce6f5'),
       polygonOffset: true,
       polygonOffsetFactor: -3,
       polygonOffsetUnits: -3,
@@ -573,9 +586,10 @@ export function buildDaikinAcModel(textures: ProceduralTextureSet): AcModelHandl
   logoMesh.name = 'FrontLogoDecal';
   decalAnchor.add(logoMesh);
 
-  const stickerPlaneGeo = trackGeo(new THREE.PlaneGeometry(1, 1));
+  const stickerPlaneGeo = trackGeo(new THREE.PlaneGeometry(1, 1, 16, 4));
   const stickerMesh = new THREE.Mesh(stickerPlaneGeo, stickerMat);
   stickerMesh.visible = false;
+  stickerMesh.receiveShadow = true;
   stickerMesh.name = 'CustomFrontSticker';
   decalAnchor.add(stickerMesh);
 
@@ -685,17 +699,28 @@ export function buildDaikinAcModel(textures: ProceduralTextureSet): AcModelHandl
   shadowPlane.position.set(-0.04, -0.07, -D / 2 + 0.006);
   root.add(shadowPlane);
 
-  // --- Dynamic State for Custom Logo, Logo Position, Sticker, Sticker Position, and AC Finish Color ---
-  let activeStickerTexture: THREE.Texture | null = null;
+  // --- Dynamic State for Custom Logo, Logo Position, Vinyl Sticker & AC Finish Color ---
+  let activeStickerMaps: VinylStickerTextureSet | null = null;
   let activeCustomLogoTexture: THREE.Texture | null = null;
   let currentLogoBaseBounds: StickerBounds = { ...defaultLogoBounds };
   let currentLogoTransform: LogoTransform = { ...DEFAULT_LOGO_TRANSFORM };
   let currentStickerBaseBounds: StickerBounds | null = null;
   let currentStickerTransform: LogoTransform = { ...DEFAULT_STICKER_TRANSFORM };
+  let currentStickerStyle: StickerStyle = { ...DEFAULT_STICKER_STYLE };
   let isCurrentShellLight = initialPalette.isLight;
 
   const flatHalfW = W / 2 - cornerRadius;
   const usableDecalW = W - cornerRadius * 1.45;
+
+  const sampleFrontShellZ = (worldX: number): number => {
+    const absX = Math.abs(worldX);
+    if (absX <= flatHalfW) {
+      const u = worldX / flatHalfW;
+      return frontSurfaceZ + (1 - u * u) * 0.006;
+    }
+    const dx = Math.min(cornerRadius * 0.96, absX - flatHalfW);
+    return frontSurfaceZ - cornerRadius + Math.sqrt(Math.max(0.0001, cornerRadius * cornerRadius - dx * dx));
+  };
 
   const computeSurfaceZAndYaw = (x: number, extraZ = 0) => {
     const clampedX = Math.max(-flatHalfW, Math.min(flatHalfW, x));
@@ -722,7 +747,7 @@ export function buildDaikinAcModel(textures: ProceduralTextureSet): AcModelHandl
   applyLogoPlacement();
 
   const applyStickerPlacement = () => {
-    if (!currentStickerBaseBounds || !activeStickerTexture) {
+    if (!currentStickerBaseBounds || !activeStickerMaps) {
       stickerMesh.visible = false;
       return;
     }
@@ -734,11 +759,43 @@ export function buildDaikinAcModel(textures: ProceduralTextureSet): AcModelHandl
       frontSurfaceZ + 0.0085,
       0.006,
     );
-    const { z, rotY } = computeSurfaceZAndYaw(placement.x, 0.0016);
-    stickerMesh.scale.set(placement.width, placement.height, 1);
-    stickerMesh.position.set(placement.x, placement.y, z);
-    stickerMesh.rotation.y = rotY;
+
+    // Conform every vertex of the subdivided vinyl sheet cleanly to the curved AC front shell
+    const filmClearance = 0.0042;
+    const centerZ = sampleFrontShellZ(placement.x) + filmClearance;
+    const posAttr = stickerPlaneGeo.getAttribute('position') as THREE.BufferAttribute;
+    const uvAttr = stickerPlaneGeo.getAttribute('uv') as THREE.BufferAttribute;
+
+    for (let i = 0; i < posAttr.count; i++) {
+      const uTex = uvAttr.getX(i);
+      const vTex = uvAttr.getY(i);
+      const localX = (uTex - 0.5) * placement.width;
+      const localY = (vTex - 0.5) * placement.height;
+      const worldX = placement.x + localX;
+      const localZ = sampleFrontShellZ(worldX) + filmClearance - centerZ;
+      posAttr.setXYZ(i, localX, localY, localZ);
+    }
+    posAttr.needsUpdate = true;
+    stickerPlaneGeo.computeVertexNormals();
+    stickerPlaneGeo.computeBoundingSphere();
+
+    stickerMesh.scale.set(1, 1, 1);
+    stickerMesh.rotation.set(0, 0, 0);
+    stickerMesh.position.set(placement.x, placement.y, centerZ);
     stickerMesh.visible = true;
+  };
+
+  const syncStickerPbr = () => {
+    const pbr = computeVinylStickerPbr(currentStickerStyle.finish, isCurrentShellLight);
+    stickerMat.roughness = pbr.roughness;
+    stickerMat.clearcoat = pbr.clearcoat;
+    stickerMat.clearcoatRoughness = pbr.clearcoatRoughness;
+    stickerMat.envMapIntensity = pbr.envMapIntensity;
+    stickerMat.specularIntensity = pbr.specularIntensity;
+    stickerMat.bumpScale = pbr.bumpScale;
+    stickerMat.sheen = pbr.sheen;
+    stickerMat.sheenColor.set(isCurrentShellLight ? '#ffffff' : '#dce6f5');
+    stickerMat.needsUpdate = true;
   };
 
   const syncDefaultLogoContrast = () => {
@@ -782,6 +839,7 @@ export function buildDaikinAcModel(textures: ProceduralTextureSet): AcModelHandl
     grooveMat.needsUpdate = true;
 
     syncDefaultLogoContrast();
+    syncStickerPbr();
   };
 
   const setLogo = (texture: THREE.Texture | null, bounds?: StickerBounds) => {
@@ -811,29 +869,39 @@ export function buildDaikinAcModel(textures: ProceduralTextureSet): AcModelHandl
     applyLogoPlacement();
   };
 
-  const setSticker = (texture: THREE.Texture | null, bounds?: StickerBounds) => {
-    if (activeStickerTexture && activeStickerTexture !== texture) {
-      activeStickerTexture.dispose();
+  const setSticker = (maps: VinylStickerTextureSet | null) => {
+    if (activeStickerMaps && activeStickerMaps !== maps) {
+      activeStickerMaps.dispose();
     }
-    activeStickerTexture = texture;
+    activeStickerMaps = maps;
 
-    if (!texture || !bounds) {
+    if (!maps) {
       stickerMat.map = null;
+      stickerMat.bumpMap = null;
+      stickerMat.roughnessMap = null;
       stickerMat.needsUpdate = true;
       currentStickerBaseBounds = null;
       stickerMesh.visible = false;
       return;
     }
 
-    stickerMat.map = texture;
+    stickerMat.map = maps.colorMap;
+    stickerMat.bumpMap = maps.bumpMap;
+    stickerMat.roughnessMap = maps.roughnessMap;
     stickerMat.needsUpdate = true;
-    currentStickerBaseBounds = { ...bounds };
+    currentStickerBaseBounds = { ...maps.bounds };
+    syncStickerPbr();
     applyStickerPlacement();
   };
 
   const setStickerTransform = (transform: LogoTransform) => {
     currentStickerTransform = { ...transform };
     applyStickerPlacement();
+  };
+
+  const setStickerStyle = (style: StickerStyle) => {
+    currentStickerStyle = { ...style };
+    syncStickerPbr();
   };
 
   const applyPose = (pose: PanelPose, fanAngleRad: number) => {
@@ -846,7 +914,7 @@ export function buildDaikinAcModel(textures: ProceduralTextureSet): AcModelHandl
   };
 
   const getFocalPointLocal = () => {
-    const hasSticker = Boolean(activeStickerTexture && stickerMesh.visible);
+    const hasSticker = Boolean(activeStickerMaps && stickerMesh.visible);
     if (hasSticker) {
       // Center smoothly on the sticker + logo cluster so the showcase highlights both cleanly
       return {
@@ -865,9 +933,9 @@ export function buildDaikinAcModel(textures: ProceduralTextureSet): AcModelHandl
   };
 
   const dispose = () => {
-    if (activeStickerTexture) {
-      activeStickerTexture.dispose();
-      activeStickerTexture = null;
+    if (activeStickerMaps) {
+      activeStickerMaps.dispose();
+      activeStickerMaps = null;
     }
     if (activeCustomLogoTexture) {
       activeCustomLogoTexture.dispose();
@@ -882,6 +950,7 @@ export function buildDaikinAcModel(textures: ProceduralTextureSet): AcModelHandl
     applyPose,
     setSticker,
     setStickerTransform,
+    setStickerStyle,
     setLogo,
     setLogoTransform,
     setFinishColor,

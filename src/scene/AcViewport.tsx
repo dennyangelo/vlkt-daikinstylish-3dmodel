@@ -15,9 +15,16 @@ import {
   createInitialSimState,
   LogoTransform,
   stepAcSimulation,
+  StickerStyle,
 } from '../simulation/acKinematics';
+import { StickerMode } from '../utils/stickerPersistence';
 import { AcModelHandle, buildDaikinAcModel } from './acModel';
-import { createLogoTexture, createRoundedStickerTexture } from './stickerTexture';
+import {
+  createDefaultVinylStickerCanvas,
+  createLogoTextureFromDataUrl,
+  createRealisticVinylStickerTextures,
+  loadImageFromDataUrl,
+} from './stickerTexture';
 import { createProceduralTextures } from './textures';
 import { createOrangeWindSystem } from './windSystem';
 
@@ -25,9 +32,11 @@ export interface AcViewportProps {
   controlTarget: AcControlTarget;
   cameraPreset: CameraPreset;
   cameraPresetSeq: number;
-  stickerFile: File | null;
+  stickerMode: StickerMode;
+  stickerDataUrl: string | null;
   stickerTransform: LogoTransform;
-  logoFile: File | null;
+  stickerStyle: StickerStyle;
+  logoDataUrl: string | null;
   logoTransform: LogoTransform;
   acColor: string;
   onLiveOpenChange?: (openPercent: number) => void;
@@ -126,9 +135,11 @@ export function AcViewport({
   controlTarget,
   cameraPreset,
   cameraPresetSeq,
-  stickerFile,
+  stickerMode,
+  stickerDataUrl,
   stickerTransform,
-  logoFile,
+  stickerStyle,
+  logoDataUrl,
   logoTransform,
   acColor,
   onLiveOpenChange,
@@ -144,7 +155,13 @@ export function AcViewport({
   const onLogoStatusChangeRef = useRef(onLogoStatusChange);
   const onCinemaShotChangeRef = useRef(onCinemaShotChange);
   const onUserOrbitStartRef = useRef(onUserOrbitStart);
+  const stickerModeRef = useRef<StickerMode>(stickerMode);
   const stickerTransformRef = useRef<LogoTransform>(stickerTransform);
+  const stickerStyleRef = useRef<StickerStyle>(stickerStyle);
+  const stickerSourceRef = useRef<HTMLImageElement | HTMLCanvasElement | null>(null);
+  const defaultStickerCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [stickerImgVersion, setStickerImgVersion] = useState(0);
+  const [sceneReady, setSceneReady] = useState(0);
   const logoTransformRef = useRef<LogoTransform>(logoTransform);
   const acColorRef = useRef<string>(acColor);
   const cameraPresetRef = useRef<CameraPreset>(cameraPreset);
@@ -166,34 +183,44 @@ export function AcViewport({
   onLogoStatusChangeRef.current = onLogoStatusChange;
   onCinemaShotChangeRef.current = onCinemaShotChange;
   onUserOrbitStartRef.current = onUserOrbitStart;
+  stickerModeRef.current = stickerMode;
   stickerTransformRef.current = stickerTransform;
+  stickerStyleRef.current = stickerStyle;
   logoTransformRef.current = logoTransform;
   acColorRef.current = acColor;
   cameraPresetRef.current = cameraPreset;
 
-  // Apply user-uploaded rounded-corner sticker onto the 3D front cover without remounting WebGL
+  // Resolve sticker source (built-in glossy default OR user's saved custom sticker OR hidden)
   useEffect(() => {
-    const model = acModelRef.current;
-    if (!model) return;
-
-    if (!stickerFile) {
-      model.setSticker(null);
+    if (stickerMode === 'hidden') {
+      stickerSourceRef.current = null;
+      acModelRef.current?.setSticker(null);
       onStickerStatusChangeRef.current?.('none');
+      setStickerImgVersion((v) => v + 1);
+      return;
+    }
+
+    if (stickerMode === 'default' || !stickerDataUrl) {
+      if (!defaultStickerCanvasRef.current) {
+        defaultStickerCanvasRef.current = createDefaultVinylStickerCanvas();
+      }
+      stickerSourceRef.current = defaultStickerCanvasRef.current;
+      setStickerImgVersion((v) => v + 1);
+      onStickerStatusChangeRef.current?.('loaded');
       return;
     }
 
     let cancelled = false;
-    createRoundedStickerTexture(stickerFile, maxAnisoRef.current)
-      .then(({ texture, bounds }) => {
-        if (cancelled) {
-          texture.dispose();
-          return;
-        }
-        acModelRef.current?.setSticker(texture, bounds);
+    loadImageFromDataUrl(stickerDataUrl)
+      .then((img) => {
+        if (cancelled) return;
+        stickerSourceRef.current = img;
+        setStickerImgVersion((v) => v + 1);
         onStickerStatusChangeRef.current?.('loaded');
       })
       .catch(() => {
         if (!cancelled) {
+          stickerSourceRef.current = null;
           onStickerStatusChangeRef.current?.('error');
         }
       });
@@ -201,21 +228,39 @@ export function AcViewport({
     return () => {
       cancelled = true;
     };
-  }, [stickerFile]);
+  }, [stickerMode, stickerDataUrl]);
 
-  // Apply user-imported custom logo texture at the Daikin logo slot without remounting WebGL
+  // Regenerate 3-map realistic vinyl textures & PBR finish live whenever style or source changes
+  useEffect(() => {
+    const model = acModelRef.current;
+    if (!model) return;
+    model.setStickerStyle(stickerStyle);
+
+    if (stickerModeRef.current === 'hidden') {
+      model.setSticker(null);
+      return;
+    }
+
+    const src = stickerSourceRef.current;
+    if (!src) return;
+
+    const maps = createRealisticVinylStickerTextures(src, stickerStyle, maxAnisoRef.current);
+    model.setSticker(maps);
+  }, [stickerStyle, stickerImgVersion, sceneReady]);
+
+  // Apply user-imported (or persisted) custom logo texture at the Daikin logo slot without remounting WebGL
   useEffect(() => {
     const model = acModelRef.current;
     if (!model) return;
 
-    if (!logoFile) {
+    if (!logoDataUrl) {
       model.setLogo(null);
       onLogoStatusChangeRef.current?.('default');
       return;
     }
 
     let cancelled = false;
-    createLogoTexture(logoFile, maxAnisoRef.current)
+    createLogoTextureFromDataUrl(logoDataUrl, maxAnisoRef.current)
       .then(({ texture, bounds }) => {
         if (cancelled) {
           texture.dispose();
@@ -233,7 +278,7 @@ export function AcViewport({
     return () => {
       cancelled = true;
     };
-  }, [logoFile]);
+  }, [logoDataUrl, sceneReady]);
 
   // Update 3D logo & sticker positions and scales immediately when sliders move
   useEffect(() => {
@@ -508,9 +553,25 @@ export function AcViewport({
     const acModel = buildDaikinAcModel(textures);
     acModel.setLogoTransform(logoTransformRef.current);
     acModel.setStickerTransform(stickerTransformRef.current);
+    acModel.setStickerStyle(stickerStyleRef.current);
     acModel.setFinishColor(acColorRef.current);
+    // Apply glossy default vinyl sticker synchronously on frame 0 if active so there is zero empty flash
+    if (stickerModeRef.current === 'default') {
+      if (!defaultStickerCanvasRef.current) {
+        defaultStickerCanvasRef.current = createDefaultVinylStickerCanvas();
+      }
+      stickerSourceRef.current = defaultStickerCanvasRef.current;
+      const initialMaps = createRealisticVinylStickerTextures(
+        defaultStickerCanvasRef.current,
+        stickerStyleRef.current,
+        maxAnisoRef.current,
+      );
+      acModel.setSticker(initialMaps);
+      onStickerStatusChangeRef.current?.('loaded');
+    }
     acModelRef.current = acModel;
     heroAnchor.add(acModel.root);
+    setSceneReady((v) => v + 1);
 
     // Optional deterministic starting timestamp for cinema QA (?cinemaTime=seconds)
     const params = new URLSearchParams(window.location.search);

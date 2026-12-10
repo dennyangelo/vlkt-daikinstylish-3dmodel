@@ -14,12 +14,16 @@ import {
   computeStickerDimensions,
   computeStudioLightingForColor,
   computeTargetLouverPitch,
+  computeVinylStickerGeometryLayout,
+  computeVinylStickerPbr,
   computeWindCurvePoints,
   createInitialSimState,
   DEFAULT_LOGO_TRANSFORM,
+  DEFAULT_STICKER_STYLE,
   DEFAULT_STICKER_TRANSFORM,
   stepAcSimulation,
 } from './acKinematics';
+import { parsePersistedCustomization } from '../utils/stickerPersistence';
 
 test('closed panel pose stays completely flush with zero aperture and zero glow', () => {
   const pose = computePanelPose(0, 0.9, 0);
@@ -315,4 +319,60 @@ test('cinematic landing-page loop glides continuously with zero hard cuts, zero 
     startF.position.z - endF.position.z,
   );
   assert.ok(wrapGap < 0.05, `36s loop must wrap seamlessly back to start, got gap=${wrapGap.toFixed(4)}`);
+});
+
+test('vinyl sticker layout and PBR specs adapt cleanly to corner radius, border thickness, and finish', () => {
+  const mat = computeVinylStickerPbr('mat', false);
+  const satijn = computeVinylStickerPbr('satijn', false);
+  const glans = computeVinylStickerPbr('glans', false);
+
+  assert.ok(mat.roughness > satijn.roughness && satijn.roughness > glans.roughness, 'roughness decreases Mat -> Satijn -> Glans');
+  assert.ok(mat.clearcoat < satijn.clearcoat && satijn.clearcoat < glans.clearcoat, 'clearcoat increases Mat -> Satijn -> Glans');
+
+  const borderless = computeVinylStickerGeometryLayout(1200, 800, {
+    ...DEFAULT_STICKER_STYLE,
+    cornerRadiusPct: 0,
+    borderWidthPct: 0,
+  });
+  assert.equal(borderless.outerRadius, 0, '0% corner radius produces sharp corners');
+  assert.equal(borderless.strokePx, 0, '0% border width removes stroke completely');
+  assert.equal(borderless.innerW, borderless.drawW);
+
+  const thickRounded = computeVinylStickerGeometryLayout(1200, 800, {
+    ...DEFAULT_STICKER_STYLE,
+    cornerRadiusPct: 50,
+    borderWidthPct: 100,
+  });
+  assert.ok(thickRounded.outerRadius >= Math.floor(thickRounded.drawH / 2) - 1, '50% corner radius creates full capsule curve');
+  assert.ok(thickRounded.strokePx > 40, '100% border creates prominent die-cut vinyl border');
+  assert.ok(thickRounded.innerW > 0 && thickRounded.innerH > 0, 'inner graphic bounds remain strictly positive');
+  assert.equal(thickRounded.innerRadius, Math.max(0, thickRounded.outerRadius - thickRounded.strokePx));
+  assert.equal(DEFAULT_STICKER_STYLE.finish, 'glans', 'default vinyl sticker finish should be Glans');
+});
+
+test('sticker persistence defaults to active glossy sticker and restores custom user uploads cleanly', () => {
+  const fresh = parsePersistedCustomization(null);
+  assert.equal(fresh.stickerMode, 'default', 'fresh session starts with glossy vinyl sticker active');
+  assert.equal(fresh.stickerStyle.finish, 'glans');
+
+  const saved = parsePersistedCustomization(
+    JSON.stringify({
+      stickerMode: 'custom',
+      customStickerDataUrl: 'data:image/png;base64,AAAA',
+      customStickerName: 'mijn-sticker.png',
+      stickerTransform: { xPct: 12, yPct: 30, scale: 1.4 },
+      stickerStyle: { cornerRadiusPct: 24, borderWidthPct: 20, borderColor: '#f97316', finish: 'glans' },
+      acColor: '#f0f0ee',
+    }),
+  );
+  assert.equal(saved.stickerMode, 'custom');
+  assert.equal(saved.customStickerName, 'mijn-sticker.png');
+  assert.equal(saved.stickerTransform.scale, 1.4);
+  assert.equal(saved.stickerStyle.borderColor, '#f97316');
+  assert.equal(saved.acColor, '#f0f0ee');
+
+  // Guard against corrupted or missing image payload in custom mode
+  const recovered = parsePersistedCustomization(JSON.stringify({ stickerMode: 'custom', customStickerDataUrl: 'invalid' }));
+  assert.equal(recovered.stickerMode, 'default');
+  assert.equal(recovered.customStickerDataUrl, null);
 });
